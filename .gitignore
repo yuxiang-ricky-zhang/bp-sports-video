@@ -1,0 +1,42 @@
+# Local/editor metadata
+.agents/
+.codex/
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Outputs and debug artifacts
+outputs*/
+debug_frames/
+
+# Videos
+*.mp4
+*.mov
+*.avi
+*.mkv
+*.webm
+sj_videos/
+
+# Images and generated visuals
+*.jpg
+*.jpeg
+*.png
+*.gif
+*.bmp
+*.tif
+*.tiff
+*.webp
+
+# Model weights/checkpoints
+*.pt
+*.pth
+*.onnx
+*.engine
+*.ckpt
+*.safetensors
+models/
+weights/

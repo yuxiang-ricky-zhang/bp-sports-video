@@ -1,0 +1,38 @@
+video:
+  sample_interval_seconds: 3
+  max_sampled_frames:
+
+model:
+  detector_type: yolo
+  model_name: yolo11n.pt
+  device: cuda
+  image_size: 1280
+  player_detection_confidence: 0.4
+  ball_detection_confidence: 0.3
+
+jersey_number:
+  reader_type: ollama_vlm
+  min_confidence: 0.5
+  unknown_label: unknown
+  ollama_model: glm-ocr:latest
+  ollama_endpoint: http://127.0.0.1:11434/api/generate
+  ollama_timeout_seconds: 120
+  ollama_keep_alive: 10m
+  vlm_crop_mode: player
+  upper_body_y_start_ratio: 0.15
+  upper_body_y_end_ratio: 0.62
+  upper_body_x_padding_ratio: 0.08
+  ocr_scale: 3.0
+
+touch_detection:
+  distance_threshold_pixels: 50
+  overlap_threshold: 0.05
+  ambiguity_margin: 0.12
+  deduplicate_adjacent_frames: true
+
+debug:
+  save_touch_frames: true
+  draw_bounding_boxes: true
+
+output:
+  output_dir: outputs

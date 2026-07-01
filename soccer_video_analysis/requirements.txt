@@ -1,0 +1,8 @@
+opencv-python>=4.10
+PyYAML>=6.0
+pandas>=2.2
+torch>=2.0
+torchvision>=0.15
+ultralytics>=8.0
+Pillow>=10.0
+pytesseract>=0.3.13
