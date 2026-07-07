@@ -11,6 +11,7 @@ if __package__ is None or __package__ == "":
 
 from soccer_video_analysis.debug_visualizer import DebugVisualizer
 from soccer_video_analysis.detector import build_detector
+from soccer_video_analysis.field_heatmap import FieldHeatmapWriter, OllamaFieldPositionInferer
 from soccer_video_analysis.jersey_number_reader import build_jersey_reader
 from soccer_video_analysis.output_writer import write_player_summary, write_sampled_frames, write_touch_events
 from soccer_video_analysis.touch_detector import TouchCandidate, TouchDetector
@@ -40,6 +41,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--device")
     parser.add_argument("--jersey-reader", choices=["tesseract_optional", "ollama_vlm", "unknown"])
     parser.add_argument("--ollama-model")
+    parser.add_argument("--generate-field-heatmaps", type=str_to_bool)
+    parser.add_argument("--field-vlm-model")
     parser.add_argument("--max-sampled-frames", type=int, help="Optional development/test limit.")
     parser.add_argument("--verbose", action="store_true")
     return parser.parse_args()
@@ -61,6 +64,10 @@ def config_from_args(args: argparse.Namespace) -> dict:
         "jersey_number": {
             "reader_type": args.jersey_reader,
             "ollama_model": args.ollama_model,
+        },
+        "field_heatmap": {
+            "enabled": args.generate_field_heatmaps,
+            "model": args.field_vlm_model,
         },
         "touch_detection": {
             "distance_threshold_pixels": args.touch_distance_threshold,
@@ -138,6 +145,25 @@ def main() -> int:
     )
     debug_enabled = bool(config.get("debug", {}).get("save_touch_frames", False))
     visualizer = DebugVisualizer(debug_dir, enabled=debug_enabled)
+    field_cfg = config.get("field_heatmap", {})
+    field_heatmap_enabled = bool(field_cfg.get("enabled", False))
+    field_inferer = None
+    field_writer = None
+    if field_heatmap_enabled:
+        field_inferer = OllamaFieldPositionInferer(
+            model_name=field_cfg.get("model", "gemma4:latest"),
+            endpoint=field_cfg.get("ollama_endpoint", "http://127.0.0.1:11434/api/chat"),
+            timeout_seconds=float(field_cfg.get("timeout_seconds", 180)),
+            keep_alive=field_cfg.get("keep_alive", "10m"),
+            min_confidence=float(field_cfg.get("min_confidence", 0.25)),
+            num_predict=int(field_cfg.get("num_predict", 1600)),
+        )
+        field_writer = FieldHeatmapWriter(
+            canvas_width=int(field_cfg.get("canvas_width", 1200)),
+            canvas_height=int(field_cfg.get("canvas_height", 800)),
+            heat_radius=int(field_cfg.get("heat_radius", 45)),
+        )
+        LOGGER.info("Field heatmaps enabled with VLM model: %s", field_cfg.get("model", "gemma4:latest"))
 
     unknown_label = config.get("jersey_number", {}).get("unknown_label", "unknown")
     stats: dict[str, PlayerStats] = {}
@@ -166,6 +192,9 @@ def main() -> int:
                 }
             )
             players = detections.players
+            if field_inferer is not None and field_writer is not None:
+                field_positions = field_inferer.infer(sampled_frame, detections)
+                field_writer.add_positions(field_positions)
 
             candidates = touch_detector.detect(players, detections.balls)
             for candidate in candidates:
@@ -236,6 +265,11 @@ def main() -> int:
     LOGGER.info("Wrote %s", player_csv)
     LOGGER.info("Wrote %s", event_csv)
     LOGGER.info("Wrote %s", sampled_csv)
+    if field_writer is not None:
+        heatmap_dir = output_dir / field_cfg.get("output_subdir", "field_heatmaps")
+        heatmap_paths = field_writer.write(heatmap_dir)
+        for name, path in heatmap_paths.items():
+            LOGGER.info("Wrote %s: %s", name, path)
     LOGGER.info("Detected %s touch event(s)", len(touch_events))
     return 0
 

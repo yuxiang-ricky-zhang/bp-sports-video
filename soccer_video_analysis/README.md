@@ -33,6 +33,21 @@ Without the binary, the jersey module returns `unknown` labels through the same 
   --device cuda
 ```
 
+To add approximate top-down field heatmaps from Gemma VLM inference:
+
+```bash
+/rightofwai/rightofwai/homes/yz325/miniconda3/envs/bp/bin/python soccer_video_analysis/main.py \
+  --input-video sj_videos/2009-tsjfc-v-alexandria-mls-next-2026-03-07.mp4 \
+  --output-dir outputs_with_heatmaps \
+  --sample-interval-seconds 3 \
+  --debug true \
+  --device cuda \
+  --jersey-reader ollama_vlm \
+  --ollama-model glm-ocr:latest \
+  --generate-field-heatmaps true \
+  --field-vlm-model gemma4:latest
+```
+
 For quick testing on a long video:
 
 ```bash
@@ -53,11 +68,13 @@ The output directory contains:
 - `player_touch_summary.csv`: one row per known jersey, plus an `unknown` row when OCR cannot read the touched player's jersey.
 - `touch_events.csv`: one row per detected touch event.
 - `debug_frames/`: sampled touch frames with player, ball, and credited-touch boxes when debug mode is enabled.
+- `field_heatmaps/`: when enabled, a grass field canvas, two team heatmaps by inferred jersey color, a ball heatmap, and `field_positions.csv`.
 
 ## Current Model Assumptions
 
 - Object detection uses Ultralytics YOLO with COCO classes: `person` as player and `sports ball` as ball.
 - If YOLO returns multiple sports-ball detections, only the highest-confidence ball is kept for touch detection.
 - Jersey recognition runs only for the player credited with a detected touch. By default it sends the full detected player crop to Ollama using `glm-ocr:latest`, with a longer timeout for model warm-up and `keep_alive` so repeated calls are faster. Switch to `gemma4:latest` with `--ollama-model gemma4:latest` if you want to compare. The older Tesseract reader is still available with `--jersey-reader tesseract_optional`.
+- Optional field heatmaps send annotated sampled frames to `gemma4:latest` through Ollama. These are approximate normalized field positions, not calibrated tracking coordinates, because the camera can move and only part of the field may be visible.
 - Object tracking is currently disabled because occlusion and moving side-field camera angles made frame-to-frame association unreliable.
 - Touches are estimated from ball-to-foot distance, ball-to-player overlap, and configured thresholds. Ambiguous close-player cases are stored as ambiguous instead of forced into a single confident identity.

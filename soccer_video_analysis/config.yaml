@@ -30,6 +30,19 @@ touch_detection:
   ambiguity_margin: 0.12
   deduplicate_adjacent_frames: true
 
+field_heatmap:
+  enabled: false
+  model: gemma4:latest
+  ollama_endpoint: http://127.0.0.1:11434/api/chat
+  timeout_seconds: 180
+  keep_alive: 10m
+  min_confidence: 0.25
+  num_predict: 1600
+  canvas_width: 1200
+  canvas_height: 800
+  heat_radius: 45
+  output_subdir: field_heatmaps
+
 debug:
   save_touch_frames: true
   draw_bounding_boxes: true
