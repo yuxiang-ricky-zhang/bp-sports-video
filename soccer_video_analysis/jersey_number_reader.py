@@ -167,13 +167,15 @@ class OptionalTesseractJerseyNumberReader(UpperBodyCropMixin, JerseyNumberReader
 class OllamaVLMJerseyNumberReader(UpperBodyCropMixin, JerseyNumberReader):
     def __init__(
         self,
-        model_name: str = "glm-ocr:latest",
-        endpoint: str = "http://127.0.0.1:11434/api/generate",
+        model_name: str = "gemma4:latest",
+        endpoint: str = "http://127.0.0.1:11434/api/chat",
         min_confidence: float = 0.5,
+        visibility_min_confidence: float = 0.75,
         unknown_label: str = "unknown",
         crop_mode: str = "player",
         timeout_seconds: float = 120.0,
         keep_alive: str = "10m",
+        num_predict: int = 96,
         upper_body_y_start_ratio: float = 0.15,
         upper_body_y_end_ratio: float = 0.62,
         upper_body_x_padding_ratio: float = 0.08,
@@ -186,10 +188,12 @@ class OllamaVLMJerseyNumberReader(UpperBodyCropMixin, JerseyNumberReader):
         self.model_name = model_name
         self.endpoint = endpoint
         self.min_confidence = min_confidence
+        self.visibility_min_confidence = visibility_min_confidence
         self.unknown_label = unknown_label
         self.crop_mode = crop_mode
         self.timeout_seconds = timeout_seconds
         self.keep_alive = keep_alive
+        self.num_predict = num_predict
 
         try:
             import cv2
@@ -215,19 +219,65 @@ class OllamaVLMJerseyNumberReader(UpperBodyCropMixin, JerseyNumberReader):
             return self.unknown_label, 0.0, "vlm_crop_encode_failed"
 
         image_b64 = base64.b64encode(encoded.tobytes()).decode("ascii")
+        visible, visibility_confidence = self._check_visibility(image_b64)
+        if not visible:
+            return self.unknown_label, visibility_confidence, "ollama_vlm_number_not_visible"
+        if visibility_confidence < self.visibility_min_confidence:
+            return self.unknown_label, visibility_confidence, "ollama_vlm_visibility_below_confidence"
+
+        number, confidence = self._read_number(image_b64)
+        if number == self.unknown_label:
+            return self.unknown_label, confidence, "ollama_vlm_unknown"
+        if confidence < self.min_confidence:
+            return self.unknown_label, confidence, "ollama_vlm_below_confidence"
+        return number, confidence, f"ollama_vlm_{self.model_name}"
+
+    def _check_visibility(self, image_b64: str) -> tuple[bool, float]:
         prompt = (
-            "You are reading a soccer player's jersey number from this cropped image. "
-            "Return only JSON with keys jersey_number and confidence. "
-            "jersey_number must be a one or two digit string, or \"unknown\" if the number is not clearly readable. "
-            "confidence must be a number from 0 to 1. Do not guess from context."
+            "Look only at this cropped image of one soccer player. Determine whether a jersey number is clearly visible "
+            "on the player's shirt. A number is clearly visible only if at least one full digit on the shirt can be read. "
+            "If the player is facing away from the camera but the number is too small/blurry, if the player is side-on, "
+            "if the number is occluded, or if you would need to guess, visible must be false. "
+            "Return only JSON: {\"visible\": true/false, \"confidence\": 0.0-1.0}."
         )
+        response = self._call_ollama(prompt, image_b64, num_predict=64)
+        return self._parse_visibility(response)
+
+    def _read_number(self, image_b64: str) -> tuple[str, float]:
+        prompt = (
+            "The jersey number has already been judged visible in this cropped image. "
+            "Read the number printed on the player's shirt. Do not use shorts, field markings, signs, timestamps, "
+            "nearby players, common soccer numbers, or roster guesses. If the visible shirt number is still not clear, "
+            "return unknown. Return only JSON: {\"jersey_number\": \"unknown\" or \"0\"-\"99\", \"confidence\": 0.0-1.0}."
+        )
+        response = self._call_ollama(prompt, image_b64, num_predict=self.num_predict)
+        return self._parse_number(response)
+
+    def _call_ollama(self, prompt: str, image_b64: str, num_predict: int) -> str:
+        if self.endpoint.endswith("/api/chat"):
+            payload = {
+                "model": self.model_name,
+                "messages": [{"role": "user", "content": prompt, "images": [image_b64]}],
+                "stream": False,
+                "keep_alive": self.keep_alive,
+                "think": False,
+                "options": {"temperature": 0, "num_predict": num_predict},
+            }
+        else:
+            payload = {
+                "model": self.model_name,
+                "prompt": prompt,
+                "images": [image_b64],
+                "stream": False,
+                "keep_alive": self.keep_alive,
+                "think": False,
+                "options": {"temperature": 0, "num_predict": num_predict},
+            }
+
         payload = {
-            "model": self.model_name,
-            "prompt": prompt,
-            "images": [image_b64],
-            "stream": False,
-            "keep_alive": self.keep_alive,
-            "options": {"temperature": 0, "num_predict": 48},
+            key: value
+            for key, value in payload.items()
+            if value is not None
         }
         try:
             request = urllib.request.Request(
@@ -240,36 +290,55 @@ class OllamaVLMJerseyNumberReader(UpperBodyCropMixin, JerseyNumberReader):
                 body = json.loads(response.read().decode("utf-8"))
         except (OSError, urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
             LOGGER.warning("Ollama VLM jersey read failed with %s: %s", self.model_name, exc)
-            return self.unknown_label, 0.0, "ollama_vlm_unavailable"
+            return ""
 
-        raw_response = str(body.get("response", "")).strip()
-        number, confidence = self._parse_response(raw_response)
-        if number == self.unknown_label:
-            return self.unknown_label, confidence, "ollama_vlm_unknown"
-        if confidence < self.min_confidence:
-            return self.unknown_label, confidence, "ollama_vlm_below_confidence"
-        return number, confidence, f"ollama_vlm_{self.model_name}"
+        if "message" in body and isinstance(body["message"], dict):
+            content = str(body["message"].get("content", "")).strip()
+            if content:
+                return content
+            return str(body["message"].get("thinking", "")).strip()
+        return str(body.get("response", "")).strip()
 
-    def _parse_response(self, response: str) -> tuple[str, float]:
-        json_match = re.search(r"\{.*\}", response, flags=re.DOTALL)
-        if json_match:
-            try:
-                parsed = json.loads(json_match.group(0))
-                number = str(parsed.get("jersey_number", self.unknown_label)).strip()
-                confidence = float(parsed.get("confidence", 0.5))
-                if re.fullmatch(r"\d{1,2}", number):
-                    return number, max(0.0, min(1.0, confidence))
-                return self.unknown_label, max(0.0, min(1.0, confidence))
-            except (TypeError, ValueError, json.JSONDecodeError):
-                pass
+    def _parse_visibility(self, response: str) -> tuple[bool, float]:
+        parsed = self._parse_json_object(response)
+        if parsed is None:
+            return False, 0.0
+        visible = parsed.get("visible", False)
+        if isinstance(visible, str):
+            visible = visible.strip().lower() == "true"
+        try:
+            confidence = float(parsed.get("confidence", 0.0))
+        except (TypeError, ValueError):
+            confidence = 0.0
+        return bool(visible), max(0.0, min(1.0, confidence))
 
-        lowered = response.lower()
-        if "unknown" in lowered or "unclear" in lowered or "not readable" in lowered:
+    def _parse_number(self, response: str) -> tuple[str, float]:
+        parsed = self._parse_json_object(response)
+        if parsed is None:
             return self.unknown_label, 0.0
-        digit_match = re.search(r"\b(\d{1,2})\b", response)
-        if digit_match:
-            return digit_match.group(1), 0.5
+        try:
+            number = str(parsed.get("jersey_number", self.unknown_label)).strip()
+            confidence = float(parsed.get("confidence", 0.0))
+        except (TypeError, ValueError):
+            return self.unknown_label, 0.0
+
+        confidence = max(0.0, min(1.0, confidence))
+        if re.fullmatch(r"\d{1,2}", number):
+            return number, confidence
+        if number.lower() == self.unknown_label:
+            return self.unknown_label, 0.0
         return self.unknown_label, 0.0
+
+    @staticmethod
+    def _parse_json_object(response: str) -> dict | None:
+        json_match = re.search(r"\{.*\}", response, flags=re.DOTALL)
+        if not json_match:
+            return None
+        try:
+            parsed = json.loads(json_match.group(0))
+        except (TypeError, ValueError, json.JSONDecodeError):
+            return None
+        return parsed if isinstance(parsed, dict) else None
 
 
 def build_jersey_reader(config: dict) -> JerseyNumberReader:
@@ -279,13 +348,15 @@ def build_jersey_reader(config: dict) -> JerseyNumberReader:
         return UnknownJerseyNumberReader()
     if reader_type in {"ollama", "ollama_vlm", "vlm"}:
         return OllamaVLMJerseyNumberReader(
-            model_name=jersey_cfg.get("ollama_model", "glm-ocr:latest"),
-            endpoint=jersey_cfg.get("ollama_endpoint", "http://127.0.0.1:11434/api/generate"),
+            model_name=jersey_cfg.get("ollama_model", "gemma4:latest"),
+            endpoint=jersey_cfg.get("ollama_endpoint", "http://127.0.0.1:11434/api/chat"),
             min_confidence=float(jersey_cfg.get("min_confidence", 0.5)),
+            visibility_min_confidence=float(jersey_cfg.get("visibility_min_confidence", 0.75)),
             unknown_label=jersey_cfg.get("unknown_label", "unknown"),
             crop_mode=jersey_cfg.get("vlm_crop_mode", "player"),
             timeout_seconds=float(jersey_cfg.get("ollama_timeout_seconds", 120.0)),
             keep_alive=jersey_cfg.get("ollama_keep_alive", "10m"),
+            num_predict=int(jersey_cfg.get("ollama_num_predict", 96)),
             upper_body_y_start_ratio=float(jersey_cfg.get("upper_body_y_start_ratio", 0.15)),
             upper_body_y_end_ratio=float(jersey_cfg.get("upper_body_y_end_ratio", 0.62)),
             upper_body_x_padding_ratio=float(jersey_cfg.get("upper_body_x_padding_ratio", 0.08)),

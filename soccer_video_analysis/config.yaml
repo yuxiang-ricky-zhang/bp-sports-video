@@ -12,12 +12,14 @@ model:
 
 jersey_number:
   reader_type: ollama_vlm
-  min_confidence: 0.5
+  min_confidence: 0.75
+  visibility_min_confidence: 0.75
   unknown_label: unknown
-  ollama_model: glm-ocr:latest
-  ollama_endpoint: http://127.0.0.1:11434/api/generate
+  ollama_model: gemma4:latest
+  ollama_endpoint: http://127.0.0.1:11434/api/chat
   ollama_timeout_seconds: 120
   ollama_keep_alive: 10m
+  ollama_num_predict: 96
   vlm_crop_mode: player
   upper_body_y_start_ratio: 0.15
   upper_body_y_end_ratio: 0.62

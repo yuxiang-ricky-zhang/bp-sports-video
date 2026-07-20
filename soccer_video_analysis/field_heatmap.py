@@ -250,7 +250,6 @@ class FieldHeatmapWriter:
             path = output / f"team_{index}_{team_color}_heatmap.png"
             self._write_heatmap(
                 positions,
-                color=color_name_to_bgr(team_color),
                 path=path,
                 title=f"Team {index}: {team_color}",
             )
@@ -258,7 +257,7 @@ class FieldHeatmapWriter:
 
         ball_positions = [position for position in self.positions if position.object_type == "ball"]
         ball_path = output / "ball_heatmap.png"
-        self._write_heatmap(ball_positions, color=(0, 220, 255), path=ball_path, title="Ball")
+        self._write_heatmap(ball_positions, path=ball_path, title="Ball")
         paths["ball_heatmap"] = ball_path
         return paths
 
@@ -307,7 +306,6 @@ class FieldHeatmapWriter:
     def _write_heatmap(
         self,
         positions: list[FieldPosition],
-        color: tuple[int, int, int],
         path: Path,
         title: str,
     ) -> None:
@@ -318,23 +316,20 @@ class FieldHeatmapWriter:
             cv2.circle(heat, (x, y), self.heat_radius, float(position.confidence), -1)
         if positions:
             heat = cv2.GaussianBlur(heat, (0, 0), sigmaX=self.heat_radius / 2.0)
+            heat *= self._field_mask()
             heat = heat / max(float(heat.max()), 1e-6)
-            overlay = np.zeros_like(canvas)
-            overlay[:, :] = color
-            alpha = np.clip(heat * 0.75, 0, 0.75)
+            overlay = self._green_yellow_red_colormap(heat)
+            alpha = np.clip((heat ** 0.65) * 0.85, 0, 0.85)
             canvas = (canvas * (1.0 - alpha[..., None]) + overlay * alpha[..., None]).astype(np.uint8)
-        cv2.putText(canvas, title, (36, 48), cv2.FONT_HERSHEY_SIMPLEX, 1.1, (255, 255, 255), 3)
+        cv2.putText(canvas, title, (36, 48), cv2.FONT_HERSHEY_SIMPLEX, 1.1, (35, 35, 35), 3)
         cv2.imwrite(str(path), canvas)
 
     def _field_canvas(self):
         canvas = np.zeros((self.canvas_height, self.canvas_width, 3), dtype=np.uint8)
-        canvas[:, :] = (42, 126, 54)
-        margin_x = 70
-        margin_y = 60
-        line_color = (235, 245, 235)
+        canvas[:, :] = (255, 255, 255)
+        line_color = (85, 85, 85)
         thickness = 3
-        x1, y1 = margin_x, margin_y
-        x2, y2 = self.canvas_width - margin_x, self.canvas_height - margin_y
+        x1, y1, x2, y2 = self._field_bounds()
         cv2.rectangle(canvas, (x1, y1), (x2, y2), line_color, thickness)
         mid_x = (x1 + x2) // 2
         cv2.line(canvas, (mid_x, y1), (mid_x, y2), line_color, thickness)
@@ -350,11 +345,41 @@ class FieldHeatmapWriter:
         cv2.rectangle(canvas, (x2 - small_w, center_y - small_h // 2), (x2, center_y + small_h // 2), line_color, thickness)
         return canvas
 
-    def _to_pixel(self, field_x: float, field_y: float) -> tuple[int, int]:
+    def _field_mask(self):
+        mask = np.zeros((self.canvas_height, self.canvas_width), dtype=np.float32)
+        x1, y1, x2, y2 = self._field_bounds()
+        mask[y1 : y2 + 1, x1 : x2 + 1] = 1.0
+        return mask
+
+    def _field_bounds(self) -> tuple[int, int, int, int]:
         margin_x = 70
         margin_y = 60
-        x = int(margin_x + field_x * (self.canvas_width - 2 * margin_x))
-        y = int(margin_y + field_y * (self.canvas_height - 2 * margin_y))
+        return margin_x, margin_y, self.canvas_width - margin_x, self.canvas_height - margin_y
+
+    @staticmethod
+    def _green_yellow_red_colormap(heat):
+        heat = np.clip(heat, 0.0, 1.0).astype(np.float32)
+        low = np.array([0, 170, 30], dtype=np.float32)
+        mid = np.array([0, 230, 255], dtype=np.float32)
+        high = np.array([35, 35, 230], dtype=np.float32)
+
+        overlay = np.zeros((*heat.shape, 3), dtype=np.float32)
+        lower_mask = heat <= 0.5
+        upper_mask = ~lower_mask
+
+        lower_t = np.zeros_like(heat)
+        lower_t[lower_mask] = heat[lower_mask] / 0.5
+        upper_t = np.zeros_like(heat)
+        upper_t[upper_mask] = (heat[upper_mask] - 0.5) / 0.5
+
+        overlay[lower_mask] = low * (1.0 - lower_t[lower_mask, None]) + mid * lower_t[lower_mask, None]
+        overlay[upper_mask] = mid * (1.0 - upper_t[upper_mask, None]) + high * upper_t[upper_mask, None]
+        return overlay.astype(np.uint8)
+
+    def _to_pixel(self, field_x: float, field_y: float) -> tuple[int, int]:
+        x1, y1, x2, y2 = self._field_bounds()
+        x = int(x1 + field_x * (x2 - x1))
+        y = int(y1 + field_y * (y2 - y1))
         return x, y
 
 
@@ -371,19 +396,3 @@ def normalize_color(color: str) -> str:
         "gold": "yellow",
     }
     return aliases.get(clean, clean or "unknown")
-
-
-def color_name_to_bgr(color: str) -> tuple[int, int, int]:
-    colors = {
-        "red": (40, 40, 230),
-        "white": (245, 245, 245),
-        "blue": (230, 120, 30),
-        "black": (25, 25, 25),
-        "yellow": (40, 220, 245),
-        "orange": (30, 140, 245),
-        "green": (60, 200, 60),
-        "gray": (170, 170, 170),
-        "purple": (180, 70, 170),
-        "pink": (180, 110, 245),
-    }
-    return colors.get(normalize_color(color), (180, 180, 180))
