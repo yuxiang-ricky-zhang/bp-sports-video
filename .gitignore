@@ -1,6 +1,9 @@
 # Local/editor metadata
 .agents/
 .codex/
+.env
+.env.*
+!.env.example
 
 # Python
 __pycache__/
@@ -11,6 +14,8 @@ __pycache__/
 
 # Outputs and debug artifacts
 outputs*/
+!outputs/
+!outputs/.gitkeep
 debug_frames/
 
 # Videos
@@ -19,7 +24,8 @@ debug_frames/
 *.avi
 *.mkv
 *.webm
-sj_videos/
+sj_videos/*
+!sj_videos/.gitkeep
 
 # Images and generated visuals
 *.jpg
@@ -38,5 +44,6 @@ sj_videos/
 *.engine
 *.ckpt
 *.safetensors
-models/
+models/*
+!models/.gitkeep
 weights/

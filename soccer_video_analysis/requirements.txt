@@ -6,3 +6,4 @@ torchvision>=0.15
 ultralytics>=8.0
 Pillow>=10.0
 pytesseract>=0.3.13
+psutil>=5.9
